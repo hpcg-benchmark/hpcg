@@ -1,85 +1,79 @@
-########################################################
-# High Performance Conjugate Gradient Benchmark (HPCG) #
-########################################################
+# HPCG 单机 SpMV / SYMGS 优化
 
-Jack Dongarra and Michael Heroux and Piotr Luszczek
+在单台 24 线程笔记本上优化 HPCG 的核心内核：把 multigrid 的**每次 CG 迭代**耗时从
+**229.6 ms 降到 71.5 ms（3.2×）**，并解释每一分收益来自哪里。
 
-Revision: 3.1
+上游：HPCG 3.1（BSD 3-Clause，见 `COPYING`）。上游自带说明保留在 `README.upstream.md`。
 
-Date: March 28, 2019
+## 结果（104³，24 线程，min-of-5 交错测量）
 
-## Introduction ##
+| 配置 | 每次 CG 迭代的 MG 时间 | 每轮迭代数 |
+|---|---|---|
+| 上游默认（指针式行存储 + 参考 SYMGS） | 229.6 ms | 50 |
+| 连续存储 + slab 并行 GS | 71.5 ms | 56 |
 
-HPCG is a software package that performs a fixed number of multigrid preconditioned
-(using a symmetric Gauss-Seidel smoother) conjugate gradient (PCG) iterations using double
-precision (64 bit) floating point values.
+指标说明：HPCG 的墙钟时间会随重复轮数跳变，不能直接比较；这里用
+`MG 时间 / 总 CG 迭代数` 归一化。完整测法见资料仓库的 `measurement-protocol.md`。
 
-The HPCG rating is is a weighted GFLOP/s (billion floating operations per second) value
-that is composed of the operations performed in the PCG iteration phase over
-the time taken.  The overhead time of problem construction and any modifications to improve
-performance are divided by 500 iterations (the amortization weight) and added to the runtime.
+## 相对上游的改动
 
-Integer arrays have global and local
-scope (global indices are unique across the entire distributed memory system,
-local indices are unique within a memory image).  Integer data for global/local
-indices have three modes:
+| 文件 | 改动 | 原因 |
+|---|---|---|
+| `src/SparseMatrix.hpp` | 初始化 `optimizationData`，改为 `mutable` | 上游从未初始化该字段，第一次惰性建表就会解引用野指针 |
+| `src/ComputeMG.cpp` | V-cycle 改为调用内核 hook，递归走 `ComputeMG` | 上游 `ComputeMG_ref` 直接调 `*_ref`，任何优化在内层都不会生效 |
+| `src/ComputeSYMGS.cpp` | z 向连续分块并行 GS（块内顺序、块间 block-Jacobi），内部平面走无分支快路径 | 参考实现是纯串行；按波前并行会打散访存，实测更慢 |
+| `scripts/` | 构建、测法、OpenMP 探针 | 一键复现 |
 
-* 32/32 - global and local integers are 32-bit
-* 64/32 - global integers are 64-bit, local are 32-bit
-* 64/64 - global and local are 64-bit.
+被否决的方案（8 色着色、两种波前）记录在资料仓库的实验日志里。
 
-These various modes are required in order to address sufficiently big problems
-if the range of indexing goes above 2^31 (roughly 2.1B), or to conserve storage
-costs if the range of indexing is less than 2^31.
+## 构建
 
-The  HPCG  software  package requires the availibility on your system of an
-implementation of the  Message Passing Interface (MPI) if enabling the MPI
-build of HPCG, and a compiler that supports OpenMP syntax. An implementation
-compliant with MPI version 1.1 is sufficient.
+需要 Visual Studio 2022（MSVC）与 `/openmp` 支持：
 
-## Installation ##
+```bat
+scripts\build_hpcg.bat base   :: 上游默认配置
+scripts\build_hpcg.bat opt    :: 连续存储 + AVX2
+```
 
-See the file `INSTALL` in this directory.
+产物：`build\xhpcg_base.exe`、`build\xhpcg_opt.exe`。
 
-## Valid Runs ##
+## 运行
 
-HPCG can be run in just a few minutes from start to finish.  However, official
-runs must be at least 1800 seconds (30 minutes) as reported in the output file.
-The Quick Path option is an exception for machines that are in production mode
-prior to broad availability of an optimized version of HPCG 3.0 for a given platform.
-In this situation (which should be confirmed by sending a note to the HPCG Benchmark
-owners) the Quick Path option can be invoked by setting the run time parameter equal
-to 0 (zero).
+```bat
+set OMP_NUM_THREADS=24
+set HPCG_SYMGS=slab
+set HPCG_SLABS=24
+build\xhpcg_opt.exe
+```
 
-A valid run must also execute a problem size that is large enough so that data
-arrays accessed in the CG iteration loop do not fit in the cache of the device
-in a way that would be unrealistic in a real application setting.  Presently this
-restriction means that the problem size should be large enough to occupy a
-significant fraction of *main memory*, at least 1/4 of the total.
+输入文件 `hpcg.dat` 三行：注释、注释、`nx ny nz`、运行秒数，例如 `104 104 104` 与 `15`。
 
-Future memory system architectures may require restatement of the specific memory
-size requirements.  But the guiding principle will always be that the problem
-size should reflect what would be reasonable for a real sparse iterative solver.
+开关：
 
-## Documentation ##
+| 变量 | 取值 | 说明 |
+|---|---|---|
+| `HPCG_SYMGS` | `slab` / `ref` | 分块并行 / 参考串行（A/B 用） |
+| `HPCG_SLABS` | 整数，默认 24 | 块数，与线程数解耦以保证可复现 |
+| `HPCG_MG_TIME` | `1` | 退出时打印 SYMGS/SpMV/限制/延拓累计耗时 |
 
-The source code documentation can be generated with a Doxygen (version 1.8 or
-newer). In this directory type:
+## 目录
 
-    doxygen tools/hpcg.dox
+```
+src/              上游源码 + 三处优化
+scripts/          构建、测量脚本
+README.upstream.md 上游说明（原 README.md）
+COPYING           上游 BSD 3-Clause 许可
+```
 
-Doxygen will then generate various output formats in the `out` directory.
+## 限制
 
-## Tuning ##
+- 分块预条件子比顺序 GS 略弱（50 → 56 次/轮）。
+- 笔记本无法锁频，所有对比都用交错 + min-of-5。
+- 尚未使用硬件性能计数器，带宽为解析值。
 
-See the file `TUNING` in this directory.
+## 路线图
 
-## Bugs ##
-
-Known problems and bugs with this release are documented in the file
-`BUGS`.
-
-## Further information ##
-
-Check out  the website  http://www.hpcg-benchmark.org/ for the latest
-information and performance results.
+- [ ] 消除 SYMGS 中两次全量 x 快照拷贝
+- [ ] SpMV 连续布局 + 向量化
+- [ ] roofline / 有效带宽模型
+- [ ] 资料仓库的报告与图表

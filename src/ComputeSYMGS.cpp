@@ -116,7 +116,12 @@ int ComputeSYMGS(const SparseMatrix & A, const Vector & r, Vector & x) {
   double * const xold = sd->xold;
 
   // Snapshot: this sweep reads other blocks through the snapshot, so the
-  // result does not depend on thread scheduling.
+  // result does not depend on thread scheduling.  The copy is memory bound
+  // and runs over the whole vector on every smoother call, so it is done in
+  // parallel as well.
+#ifndef HPCG_NO_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
   for (local_int_t i = 0; i < nrow; ++i) xold[i] = xv[i];
 
   const int nslabs = sd->nslabs;
@@ -157,6 +162,9 @@ int ComputeSYMGS(const SparseMatrix & A, const Vector & r, Vector & x) {
   // Backward sweep, slabs in parallel, rows descending inside a slab.
   // Refresh the snapshot first so the back sweep couples through the values
   // produced by the forward sweep (symmetric block Gauss-Seidel).
+#ifndef HPCG_NO_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
   for (local_int_t i = 0; i < nrow; ++i) xold[i] = xv[i];
 #ifndef HPCG_NO_OPENMP
 #pragma omp parallel for schedule(dynamic, 1)

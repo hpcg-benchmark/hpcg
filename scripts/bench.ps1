@@ -15,7 +15,7 @@ Set-Location $root
 
 if (-not (Test-Path $OutCsv)) {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutCsv) | Out-Null
-  "timestamp,tag,exe,nx,rt,rep,omp_threads,slabs,symgs,mg_s,spmv_s,total_s,iters,rating,wall_s,valid" |
+  "timestamp,tag,exe,nx,rt,rep,omp_threads,slabs,symgs,spmv_mode,mg_s,spmv_s,total_s,iters,rating,wall_s,valid,prof_symgs_s,prof_spmv_s,symgs_calls,spmv_calls,spmv_percall_ms" |
     Set-Content -Path $OutCsv -Encoding ASCII
 }
 
@@ -35,7 +35,8 @@ foreach ($rep in 1..$Reps) {
 
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Push-Location $runDir
-  & .\xhpcg.exe *> ("run_rep{0}.log" -f $rep) 2>$null
+  # cmd handles the redirections natively: stdout to .log, stderr (MGPROF) to .err
+  cmd /c ("xhpcg.exe > run_rep{0}.log 2> run_rep{0}.err" -f $rep)
   Pop-Location
   $sw.Stop()
 
@@ -55,6 +56,23 @@ foreach ($rep in 1..$Reps) {
   $rating = Grab "GFLOP/s rating of=([0-9.eE+-]+)"
   $valid = if ($text -match "HPCG result is (VALID|INVALID)") { $Matches[1] } else { "?" }
 
+  # MGPROF line (HPCG_MG_TIME=1): kernel totals inside the V-cycle + call counts
+  $profSymgs = ""; $profSpmv = ""; $symgsCalls = ""; $spmvCalls = ""; $spmvPerCall = ""
+  $errFile = Join-Path $runDir ("run_rep{0}.err" -f $rep)
+  if (Test-Path $errFile) {
+    $profText = Get-Content $errFile -Raw
+    $pm = [regex]::Match($profText, "MGPROF symgs=([0-9.]+) spmv=([0-9.]+) restrict=([0-9.]+) prolong=([0-9.]+) symgs_calls=(\d+) spmv_calls=(\d+)")
+    if ($pm.Success) {
+      $profSymgs = $pm.Groups[1].Value
+      $profSpmv  = $pm.Groups[2].Value
+      $symgsCalls = $pm.Groups[5].Value
+      $spmvCalls  = $pm.Groups[6].Value
+      if ([int]$spmvCalls -gt 0) {
+        $spmvPerCall = [math]::Round([double]$profSpmv / [int]$spmvCalls * 1000, 4)
+      }
+    }
+  }
+
   $row = [pscustomobject]@{
     timestamp = (Get-Date -Format "s")
     tag       = $Tag
@@ -65,6 +83,7 @@ foreach ($rep in 1..$Reps) {
     omp       = $env:OMP_NUM_THREADS
     slabs     = if ($EnvVars.ContainsKey("HPCG_SLABS")) { $EnvVars["HPCG_SLABS"] } else { "" }
     symgs     = if ($EnvVars.ContainsKey("HPCG_SYMGS")) { $EnvVars["HPCG_SYMGS"] } else { "slab" }
+    spmvMode  = if ($EnvVars.ContainsKey("HPCG_SPMV")) { $EnvVars["HPCG_SPMV"] } else { "stencil" }
     mg        = [double]$mg
     spmv      = [double]$spmv
     total     = [double]$total
@@ -74,13 +93,14 @@ foreach ($rep in 1..$Reps) {
     valid     = $valid
   }
   $rows += $row
-  ("{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15}" -f `
-    $row.timestamp, $row.tag, $row.exe, $row.nx, $row.rt, $row.rep, $row.omp, $row.slabs, $row.symgs, `
-    $row.mg, $row.spmv, $row.total, $row.iters, $row.rating, $row.wall, $row.valid) |
+  ("{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15},{16},{17},{18},{19},{20},{21}" -f `
+    $row.timestamp, $row.tag, $row.exe, $row.nx, $row.rt, $row.rep, $row.omp, $row.slabs, $row.symgs, $row.spmvMode, `
+    $row.mg, $row.spmv, $row.total, $row.iters, $row.rating, $row.wall, $row.valid, `
+    $profSymgs, $profSpmv, $symgsCalls, $spmvCalls, $spmvPerCall) |
     Add-Content -Path $OutCsv -Encoding ASCII
 
-  Write-Host ("rep {0}/{1}: MG={2:N2}s total={3:N2}s iters={4} rating={5:N2} wall={6:N1}s {7}" -f `
-    $rep, $Reps, $row.mg, $row.total, $row.iters, $row.rating, $row.wall, $row.valid)
+  Write-Host ("rep {0}/{1}: MG={2:N2}s total={3:N2}s iters={4} rating={5:N2} wall={6:N1}s {7} spmv/call={8}ms" -f `
+    $rep, $Reps, $row.mg, $row.total, $row.iters, $row.rating, $row.wall, $row.valid, $spmvPerCall)
   Start-Sleep -Seconds $CooldownSec
 }
 

@@ -62,6 +62,7 @@ struct SparseMatrix_STRUCT {
   mutable struct SparseMatrix_STRUCT * Ac; // Coarse grid matrix
   mutable MGData * mgData; // Pointer to the coarse level data for this fine matrix
   mutable void * optimizationData;  // pointer that can be used to store implementation-specific data
+  mutable void * spmvData;  // separate storage for the optimized SpMV (optimizationData is used by SYMGS)
 
 #ifndef HPCG_NO_MPI
   local_int_t numberOfExternalValues; //!< number of entries that are external to this process
@@ -115,6 +116,7 @@ inline void InitializeSparseMatrix(SparseMatrix & A, Geometry * geom) {
   A.mgData = 0; // Fine-to-coarse grid transfer initially not defined.
   A.Ac =0;
   A.optimizationData = 0; // No user optimization data yet (was left uninitialized upstream)
+  A.spmvData = 0; // No SpMV optimization data yet
   return;
 }
 

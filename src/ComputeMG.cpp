@@ -43,8 +43,8 @@ struct MgTimeReport {
   ~MgTimeReport() {
     if (std::getenv("HPCG_MG_TIME") != 0) {
       std::fprintf(stderr,
-                   "MGPROF symgs=%.3f spmv=%.3f restrict=%.3f prolong=%.3f symgs_calls=%ld\n",
-                   g_acc[0], g_acc[1], g_acc[2], g_acc[3], g_calls[0]);
+                   "MGPROF symgs=%.3f spmv=%.3f restrict=%.3f prolong=%.3f symgs_calls=%ld spmv_calls=%ld\n",
+                   g_acc[0], g_acc[1], g_acc[2], g_acc[3], g_calls[0], g_calls[1]);
     }
   }
 } g_mg_time_report;
@@ -69,6 +69,7 @@ int ComputeMG(const SparseMatrix & A, const Vector & r, Vector & x) {
     double t0 = mytimer();
     ierr = ComputeSPMV(A, x, *A.mgData->Axf);
     g_acc[1] += mytimer() - t0;
+    ++g_calls[1];
     if (ierr != 0) return ierr;
 
     t0 = mytimer();

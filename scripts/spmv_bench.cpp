@@ -9,6 +9,9 @@
 //   ref     pointer-per-row storage + variable-length inner loop
 //           (the layout ComputeSPMV_ref uses without HPCG_CONTIGUOUS_ARRAYS)
 //   contig  single contiguous CSR block + row pointers (our generic path)
+//   contig64 contiguous CSR with every row start padded to 64 B (E20
+//           alignment ablation; byte model stays logical for comparability,
+//           padding overhead reported on stderr)
 //   stencil verified 3x3x3 fast path (HPCG-generated matrices only)
 //
 // Usage:
@@ -31,6 +34,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <immintrin.h>
 #include <omp.h>
 
 struct Entry { int r, c; double v; };
@@ -157,6 +161,60 @@ static void RunContig(const CSR & a, const double * x, double * y) {
   }
 }
 
+// contig64: contiguous CSR but every row start padded to a 64 B cache-line
+// boundary in both the value and the index array (E20 alignment ablation).
+// Tests whether the cache-resident negative result of plain contig comes
+// from misaligned row starts / rows sharing cache lines.
+struct AlignedCSR {
+  std::vector<double> vals;
+  std::vector<int> cols;
+  std::vector<long> voff, coff;
+};
+
+static void BuildAligned(const CSR & a, AlignedCSR & z) {
+  z.voff.assign(a.n + 1, 0);
+  z.coff.assign(a.n + 1, 0);
+  long ve = 0, ce = 0;
+  for (int i = 0; i < a.n; ++i) {
+    z.voff[i] = ve;
+    z.coff[i] = ce;
+    ve += a.nnzrow[i];
+    ve = (ve + 7) & ~7L;      // 64 B = 8 doubles
+    ce += a.nnzrow[i];
+    ce = (ce + 15) & ~15L;    // 64 B = 16 ints
+  }
+  z.voff[a.n] = ve;
+  z.coff[a.n] = ce;
+  z.vals.assign(ve, 0.0);
+  z.cols.assign(ce, 0);
+  for (int i = 0; i < a.n; ++i) {
+    const int nn = a.nnzrow[i];
+    for (int j = 0; j < nn; ++j) {
+      z.vals[z.voff[i] + j] = a.vals[a.rowptr[i] + j];
+      z.cols[z.coff[i] + j] = a.colidx[a.rowptr[i] + j];
+    }
+  }
+  const double logical = double(a.nnz) * 12.0;
+  const double padded = double(ve) * 8.0 + double(ce) * 4.0;
+  std::fprintf(stderr, "contig64 padding overhead: %.1f%% of logical matrix bytes\n",
+               (padded - logical) / logical * 100.0);
+}
+
+static void RunContig64(const AlignedCSR & z, const int * nnzrow, const double * x, double * y) {
+  const int n = (int)z.voff.size() - 1;
+  const double * va = z.vals.data();
+  const int * ci = z.cols.data();
+#pragma omp parallel for schedule(static)
+  for (int i = 0; i < n; ++i) {
+    const double * v = va + z.voff[i];
+    const int * c = ci + z.coff[i];
+    const int nn = nnzrow[i];
+    double sum = 0.0;
+    for (int j = 0; j < nn; ++j) sum += v[j] * x[c[j]];
+    y[i] = sum;
+  }
+}
+
 static void RunStencil(const CSR & a, int nx, const double * x, double * y) {
   const int plane = nx * nx;
 #pragma omp parallel for schedule(static)
@@ -173,6 +231,59 @@ static void RunStencil(const CSR & a, int nx, const double * x, double * y) {
         // boundary columns of this row
         for (int ix = 0; ix < nx; ix += nx - 1) {
           const int i = row0 + ix;
+          double sum = 0.0;
+          for (int j = a.rowptr[i]; j < a.rowptr[i + 1]; ++j)
+            sum += a.vals[j] * x[a.colidx[j]];
+          y[i] = sum;
+        }
+      } else {
+        for (int ix = 0; ix < nx; ++ix) {
+          const int i = row0 + ix;
+          double sum = 0.0;
+          for (int j = a.rowptr[i]; j < a.rowptr[i + 1]; ++j)
+            sum += a.vals[j] * x[a.colidx[j]];
+          y[i] = sum;
+        }
+      }
+    }
+  }
+}
+
+// stencil_avx: same fast path with the interior row loop written in explicit
+// AVX2 intrinsics (4 rows per iteration, 27 unaligned loads each).  E22 test:
+// MSVC /Qvec-report:2 shows it does NOT auto-vectorize any hot loop, and the
+// scalar stencil already saturates measured DRAM bandwidth, so explicit SIMD
+// is expected to be neutral; this mode measures that instead of assuming it.
+static void RunStencilAvx(const CSR & a, int nx, const double * x, double * y) {
+  const int plane = nx * nx;
+#pragma omp parallel for schedule(static)
+  for (int iz = 0; iz < nx; ++iz) {
+    const bool zIn = (iz > 0 && iz < nx - 1);
+    for (int iy = 0; iy < nx; ++iy) {
+      const int row0 = iz * plane + iy * nx;
+      if (zIn && iy > 0 && iy < nx - 1) {
+        int ix = 1;
+        for (; ix + 3 < nx - 1; ix += 4) {
+          const double * p = x + row0 + ix - 1 - plane - nx;
+          __m256d acc = _mm256_setzero_pd();
+          for (int sz = 0; sz < 3; ++sz)
+            for (int sy = 0; sy < 3; ++sy) {
+              const double * q = p + sz * plane + sy * nx;
+              acc = _mm256_add_pd(acc, _mm256_loadu_pd(q));
+              acc = _mm256_add_pd(acc, _mm256_loadu_pd(q + 1));
+              acc = _mm256_add_pd(acc, _mm256_loadu_pd(q + 2));
+            }
+          const __m256d c = _mm256_loadu_pd(x + row0 + ix);
+          const __m256d r = _mm256_sub_pd(_mm256_mul_pd(c, _mm256_set1_pd(27.0)), acc);
+          _mm256_storeu_pd(y + row0 + ix, r);
+        }
+        for (; ix < nx - 1; ++ix) {
+          const double * p = x + row0 + ix - 1 - plane - nx;
+          y[row0 + ix] = 27.0 * p[plane + nx + 1]
+            - (Plane9(p, nx) + Plane9(p + plane, nx) + Plane9(p + 2 * plane, nx));
+        }
+        for (int bx = 0; bx < nx; bx += nx - 1) {
+          const int i = row0 + bx;
           double sum = 0.0;
           for (int j = a.rowptr[i]; j < a.rowptr[i + 1]; ++j)
             sum += a.vals[j] * x[a.colidx[j]];
@@ -240,6 +351,8 @@ int main(int argc, char ** argv) {
   const double flops = 2.0 * double(a.nnz);
   PtrRows pr;
   if (modes.find("ref") != std::string::npos) BuildPtrRows(a, pr);
+  AlignedCSR az;
+  if (modes.find("contig64") != std::string::npos) BuildAligned(a, az);
   std::vector<std::string> ml;
   size_t pos = 0;
   while (pos < modes.size()) {
@@ -249,31 +362,38 @@ int main(int argc, char ** argv) {
   }
   for (size_t mi = 0; mi < ml.size(); ++mi) {
     const std::string mode = ml[mi];
-    if (mode == "stencil" && !hpcg) { std::fprintf(stderr, "stencil mode needs --hpcg\n"); continue; }
+    if ((mode == "stencil" || mode == "stencil_avx") && !hpcg) { std::fprintf(stderr, "stencil modes need --hpcg\n"); continue; }
     for (int w = 0; w < 2; ++w) {
       if (mode == "ref") RunRef(a, pr, x.data(), y.data());
       else if (mode == "contig") RunContig(a, x.data(), y.data());
+      else if (mode == "contig64") RunContig64(az, a.nnzrow.data(), x.data(), y.data());
+      else if (mode == "stencil_avx") RunStencilAvx(a, hpcg, x.data(), y.data());
       else RunStencil(a, hpcg, x.data(), y.data());
     }
     double maxerr = 0.0;
+    int worst = 0;
     for (int i = 0; i < a.n; ++i) {
       const double d = std::fabs(y[i] - yref[i]);
       const double s = 1.0 + std::fabs(yref[i]);
-      if (d / s > maxerr) maxerr = d / s;
+      if (d / s > maxerr) { maxerr = d / s; worst = i; }
     }
     const int valid = (maxerr < 1e-8) ? 1 : 0;
+    std::fprintf(stderr, "%s %s maxerr=%.3e worst=%d y=%.6f yref=%.6f\n",
+                 name, mode.c_str(), maxerr, worst, y[worst], yref[worst]);
     std::vector<double> ts;
     for (int r = 0; r < reps; ++r) {
       const double t0 = omp_get_wtime();
       if (mode == "ref") RunRef(a, pr, x.data(), y.data());
       else if (mode == "contig") RunContig(a, x.data(), y.data());
+      else if (mode == "contig64") RunContig64(az, a.nnzrow.data(), x.data(), y.data());
+      else if (mode == "stencil_avx") RunStencilAvx(a, hpcg, x.data(), y.data());
       else RunStencil(a, hpcg, x.data(), y.data());
       ts.push_back((omp_get_wtime() - t0) * 1000.0);
     }
     std::sort(ts.begin(), ts.end());
     const double mn = ts.front();
     const double md = ts[ts.size() / 2];
-    const double bytes = (mode == "stencil")
+    const double bytes = (mode == "stencil" || mode == "stencil_avx")
       ? double(a.n) * 24.0
       : double(a.nnz) * 12.0 + double(a.n) * 16.0;
     const double gf = flops / (md / 1000.0) / 1e9;

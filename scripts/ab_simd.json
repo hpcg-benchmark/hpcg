@@ -1,0 +1,4 @@
+[
+  { "tag": "stencil",     "env": { "HPCG_SPMV": "stencil",     "HPCG_MG_TIME": "1" } },
+  { "tag": "stencil_avx", "env": { "HPCG_SPMV": "stencil_avx", "HPCG_MG_TIME": "1" } }
+]

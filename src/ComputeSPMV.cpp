@@ -33,6 +33,12 @@
    HPCG_SPMV=ref      use ComputeSPMV_ref (A/B measurement)
    HPCG_SPMV=contig   contiguous layout, generic inner loop (ablation)
    HPCG_SPMV=stencil  verified stencil fast path (default)
+   HPCG_SPMV=stencil_avx  stencil fast path with explicit AVX2 interior loop
+                    (4 rows/iteration; needs /arch:AVX2, else falls back to
+                    the scalar stencil loop).  E22/E23: MSVC does not
+                    auto-vectorize any hot loop (/Qvec-report:2), and the
+                    scalar stencil leaves bandwidth headroom, so explicit
+                    SIMD is measured, not assumed.
 */
 
 #include "ComputeSPMV.hpp"
@@ -51,6 +57,10 @@
 
 #ifndef HPCG_NO_OPENMP
 #include <omp.h>
+#endif
+
+#ifdef __AVX2__
+#include <immintrin.h>
 #endif
 
 namespace {
@@ -168,13 +178,19 @@ struct SpmvDbgReport {
 } // namespace
 
 int ComputeSPMV(const SparseMatrix & A, Vector & x, Vector & y) {
-  static int mode = -1; // 0 = stencil, 1 = ref, 2 = contig
+  static int mode = -1; // 0 = stencil, 1 = ref, 2 = contig, 3 = stencil_avx
   if (mode < 0) {
     const char * env = std::getenv("HPCG_SPMV");
+#ifdef __AVX2__
+    mode = 3; // D9: explicit AVX2 stencil is the default in AVX2 builds
+#else
     mode = 0;
+#endif
     if (env != 0) {
       if (std::strcmp(env, "ref") == 0) mode = 1;
       else if (std::strcmp(env, "contig") == 0) mode = 2;
+      else if (std::strcmp(env, "stencil") == 0) mode = 0;
+      else if (std::strcmp(env, "stencil_avx") == 0) mode = 3;
     }
   }
   if (mode == 1 || A.geom == 0) {
@@ -228,9 +244,34 @@ int ComputeSPMV(const SparseMatrix & A, Vector & x, Vector & y) {
       if (zIn && iy > 0 && iy < ny - 1) {
         SpmvRow(A, d, row0, xv, yv);            // ix = 0
         SpmvRow(A, d, row0 + nx - 1, xv, yv);   // ix = nx-1
-        const double * p = xv + row0 - plane - nx; // lower-left corner (iz-1,iy-1,ix-1) for ix = 1
-        for (local_int_t ix = 1; ix < nx - 1; ++ix, ++p) {
+        local_int_t ix = 1;
+#ifdef __AVX2__
+        if (mode == 3) {
+          // Explicit AVX2: 4 interior rows per iteration, 27 unaligned x
+          // loads each; the live diagonal is gathered with 4 scalar loads.
+          for (; ix + 3 < nx - 1; ix += 4) {
+            const double * p = xv + row0 + ix - 1 - plane - nx;
+            __m256d acc = _mm256_setzero_pd();
+            for (int sz = 0; sz < 3; ++sz)
+              for (int sy = 0; sy < 3; ++sy) {
+                const double * q = p + sz * plane + sy * nx;
+                acc = _mm256_add_pd(acc, _mm256_loadu_pd(q));
+                acc = _mm256_add_pd(acc, _mm256_loadu_pd(q + 1));
+                acc = _mm256_add_pd(acc, _mm256_loadu_pd(q + 2));
+              }
+            const local_int_t i = row0 + ix;
+            const __m256d dg = _mm256_set_pd(diagPtr[i + 3][0], diagPtr[i + 2][0],
+                                             diagPtr[i + 1][0], diagPtr[i][0]);
+            const __m256d c = _mm256_loadu_pd(xv + i);
+            const __m256d one = _mm256_set1_pd(1.0);
+            _mm256_storeu_pd(yv + i,
+              _mm256_sub_pd(_mm256_mul_pd(_mm256_add_pd(dg, one), c), acc));
+          }
+        }
+#endif
+        for (; ix < nx - 1; ++ix) {
           const local_int_t i = row0 + ix;
+          const double * p = xv + i - 1 - plane - nx;
           yv[i] = (diagPtr[i][0] + 1.0) * p[plane + nx + 1]
             - (Plane9(p, nx) + Plane9(p + plane, nx) + Plane9(p + 2 * plane, nx));
         }

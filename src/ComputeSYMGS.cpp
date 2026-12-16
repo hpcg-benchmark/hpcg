@@ -34,6 +34,13 @@
  Environment switches:
    HPCG_SYMGS=ref    use ComputeSYMGS_ref (A/B measurement)
    HPCG_SYMGS=slab   block-Jacobi slab sweep (default)
+   HPCG_SNAPSHOT=full   copy the whole x vector per sweep (old behaviour)
+   HPCG_SNAPSHOT=bands  copy only the boundary bands that other blocks can
+                        read (default); a row's 27 neighbours reach at most
+                        one plane plus one row outside its slab, so only
+                        [lo-reach, lo) and [hi, hi+reach) are ever read
+                        through the snapshot.  Bands of different slabs are
+                        disjoint, so the copy parallelises over slabs.
 */
 
 #include "ComputeSYMGS.hpp"
@@ -68,6 +75,38 @@ int NumThreads(const SparseMatrix & A) {
   }
   (void)A;
   return nb;
+}
+
+// Snapshot copy.  "bands" copies only the rows that neighbouring slabs can
+// read through xold: for rows in [lo,hi) the 27-point neighbourhood reaches
+// [lo-reach, hi+reach), so the outside part is [lo-reach, lo) and [hi, hi+reach).
+// These bands are disjoint across slabs, hence parallel over slabs is race free.
+void CopySnapshot(const SparseMatrix & A, const SlabData * sd,
+                  const double * xv, double * xold, bool bands) {
+  const local_int_t nrow = A.localNumberOfRows;
+  if (!bands) {
+#ifndef HPCG_NO_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (local_int_t i = 0; i < nrow; ++i) xold[i] = xv[i];
+    return;
+  }
+  const local_int_t reach = A.geom->nx * A.geom->ny + A.geom->nx + 1;
+  const int nslabs = sd->nslabs;
+  const local_int_t * const bnd = sd->bounds;
+#ifndef HPCG_NO_OPENMP
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+  for (int s = 0; s < nslabs; ++s) {
+    const local_int_t lo = bnd[s];
+    const local_int_t hi = bnd[s + 1];
+    local_int_t a = lo - reach;
+    if (a < 0) a = 0;
+    for (local_int_t i = a; i < lo; ++i) xold[i] = xv[i];
+    local_int_t b = hi + reach;
+    if (b > nrow) b = nrow;
+    for (local_int_t i = hi; i < b; ++i) xold[i] = xv[i];
+  }
 }
 
 SlabData * BuildSlabData(const SparseMatrix & A) {
@@ -105,6 +144,12 @@ int ComputeSYMGS(const SparseMatrix & A, const Vector & r, Vector & x) {
   if (mode == 1) return ComputeSYMGS_ref(A, r, x);
   if (A.geom == 0) return ComputeSYMGS_ref(A, r, x);
 
+  static int snapmode = -1; // 0 = bands, 1 = full
+  if (snapmode < 0) {
+    const char * env = std::getenv("HPCG_SNAPSHOT");
+    snapmode = (env != 0 && std::strcmp(env, "full") == 0) ? 1 : 0;
+  }
+
   if (A.optimizationData == 0) {
     A.optimizationData = BuildSlabData(A);
   }
@@ -116,13 +161,10 @@ int ComputeSYMGS(const SparseMatrix & A, const Vector & r, Vector & x) {
   double * const xold = sd->xold;
 
   // Snapshot: this sweep reads other blocks through the snapshot, so the
-  // result does not depend on thread scheduling.  The copy is memory bound
-  // and runs over the whole vector on every smoother call, so it is done in
-  // parallel as well.
-#ifndef HPCG_NO_OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-  for (local_int_t i = 0; i < nrow; ++i) xold[i] = xv[i];
+  // result does not depend on thread scheduling.  Only the boundary bands
+  // are ever read through it (see CopySnapshot), so the default copies just
+  // those; HPCG_SNAPSHOT=full restores the whole-vector copy for A/B.
+  CopySnapshot(A, sd, xv, xold, snapmode == 0);
 
   const int nslabs = sd->nslabs;
   const local_int_t * const bnd = sd->bounds;
@@ -162,10 +204,7 @@ int ComputeSYMGS(const SparseMatrix & A, const Vector & r, Vector & x) {
   // Backward sweep, slabs in parallel, rows descending inside a slab.
   // Refresh the snapshot first so the back sweep couples through the values
   // produced by the forward sweep (symmetric block Gauss-Seidel).
-#ifndef HPCG_NO_OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-  for (local_int_t i = 0; i < nrow; ++i) xold[i] = xv[i];
+  CopySnapshot(A, sd, xv, xold, snapmode == 0);
 #ifndef HPCG_NO_OPENMP
 #pragma omp parallel for schedule(dynamic, 1)
 #endif

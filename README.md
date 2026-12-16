@@ -58,6 +58,7 @@ build\xhpcg_opt.exe
 | `HPCG_SYMGS` | `slab` / `ref` | 分块并行 / 参考串行（A/B 用） |
 | `HPCG_SLABS` | 整数，默认 24 | 块数，与线程数解耦以保证可复现 |
 | `HPCG_SPMV` | `stencil` / `contig` / `ref` | stencil 快路径（默认）/ 仅连续布局（消融）/ 参考内核（A/B 用） |
+| `HPCG_SNAPSHOT` | `bands` / `full` | 只拷块边界带（默认）/ 全向量快照（A/B 用） |
 | `HPCG_MG_TIME` | `1` | 退出时打印 SYMGS/SpMV/限制/延拓累计耗时与调用数 |
 | `HPCG_SPMV_DEBUG` | `1` | 退出时按网格层打印 SpMV 验证结果与每次调用耗时（诊断用） |
 
@@ -79,7 +80,10 @@ COPYING           上游 BSD 3-Clause 许可
 
 ## 路线图
 
-- [ ] 消除 SYMGS 中两次全量 x 快照拷贝（只拷块边界平面）
+- [x] 消除 SYMGS 中两次全量 x 快照拷贝（只拷块边界带，E17；8 块时拷贝量 -86%）
 - [x] SpMV 定制内核：连续布局 + stencil 模式快路径（2.4×，见资料仓库 E15）
-- [ ] roofline / 有效带宽模型（含不同稀疏度矩阵集）
+- [x] roofline / 有效带宽模型（含不同稀疏度矩阵集，E16 + F4 图）
+- [x] slab 数 × 问题规模二维扫描与厚度启发式（E17）
 - [ ] 资料仓库的报告与图表
+
+上游 PR：hpcg-benchmark/hpcg#86（课程提交物，不期望合并）。

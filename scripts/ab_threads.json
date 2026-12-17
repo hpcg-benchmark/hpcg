@@ -1,0 +1,8 @@
+[
+  { "tag": "t01", "env": { "HPCG_SPMV": "stencil_avx", "HPCG_MG_TIME": "1", "OMP_NUM_THREADS": "1" } },
+  { "tag": "t02", "env": { "HPCG_SPMV": "stencil_avx", "HPCG_MG_TIME": "1", "OMP_NUM_THREADS": "2" } },
+  { "tag": "t04", "env": { "HPCG_SPMV": "stencil_avx", "HPCG_MG_TIME": "1", "OMP_NUM_THREADS": "4" } },
+  { "tag": "t08", "env": { "HPCG_SPMV": "stencil_avx", "HPCG_MG_TIME": "1", "OMP_NUM_THREADS": "8" } },
+  { "tag": "t16", "env": { "HPCG_SPMV": "stencil_avx", "HPCG_MG_TIME": "1", "OMP_NUM_THREADS": "16" } },
+  { "tag": "t24", "env": { "HPCG_SPMV": "stencil_avx", "HPCG_MG_TIME": "1", "OMP_NUM_THREADS": "24" } }
+]

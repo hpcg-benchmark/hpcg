@@ -120,9 +120,9 @@ void ReportResults(const SparseMatrix & A, int numberOfMgLevels, int numberOfCgS
       fnreads_precond += fnumberOfPresmootherSteps*fniters*(2.0*fnnz_Af*(sizeof(double)+sizeof(local_int_t)) + fnrow_Af*sizeof(double)); // number of presmoother reads
       fnwrites_precond += fnumberOfPresmootherSteps*fniters*fnrow_Af*sizeof(double); // number of presmoother writes
       fnreads_precond += fniters*(fnnz_Af*(sizeof(double)+sizeof(local_int_t)) + fnrow_Af*sizeof(double)); // Number of reads for fine grid residual calculation
-      fnwrites_precond += fniters*fnnz_Af*sizeof(double); // Number of writes for fine grid residual calculation
+      fnwrites_precond += fniters*fnrow_Af*sizeof(double); // Number of writes for fine grid residual calculation
       fnreads_precond += fnumberOfPostsmootherSteps*fniters*(2.0*fnnz_Af*(sizeof(double)+sizeof(local_int_t)) + fnrow_Af*sizeof(double));  // number of postsmoother reads
-      fnwrites_precond += fnumberOfPostsmootherSteps*fniters*fnnz_Af*sizeof(double);  // number of postsmoother writes
+      fnwrites_precond += fnumberOfPostsmootherSteps*fniters*fnrow_Af*sizeof(double);  // number of postsmoother writes
       Af = Af->Ac; // Go to next coarse level
     }
 

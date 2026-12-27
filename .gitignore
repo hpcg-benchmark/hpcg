@@ -5,3 +5,10 @@ bin/HPCG-Benchmark_3*.txt
 bin/xhpcg
 bin/hpcg20*.txt
 .DS_Store
+
+# spmv_opt course project build/data directories
+build_spmv/
+build_gpu/
+spmv_opt/.venv/
+spmv_opt/data/
+spmv_opt/results/

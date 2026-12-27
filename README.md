@@ -8,6 +8,14 @@ Revision: 3.1
 
 Date: March 28, 2019
 
+> **Course-project extension.** The `spmv_opt/` directory is an additive
+> SpMV/CSR benchmark and optimization module (CPU OpenMP/AVX-512 and CUDA).
+> It leaves the upstream reference kernels and default benchmark path
+> unchanged. See [`spmv_opt/README.md`](spmv_opt/README.md) for build/run
+> instructions, data preparation and results. Companion report and raw
+> measurements live in the
+> [project materials repository](https://github.com/Drizel-zhui/hpcg-spmv-csr-project).
+
 ## Introduction ##
 
 HPCG is a software package that performs a fixed number of multigrid preconditioned

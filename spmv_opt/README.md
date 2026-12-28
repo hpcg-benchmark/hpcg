@@ -13,6 +13,7 @@ Author: Changjun Xie (谢长君), GitHub **[@Drizel-zhui](https://github.com/Dri
 |---|---|
 | `include/spmv_opt/spmv.hpp`, `src/spmv.cpp` | Portable CSR type, scalar / OpenMP / AVX-512 / SELL-C kernels |
 | `bench/spmv_bench.cpp` | CPU benchmark, correctness check and CSV writer |
+| `bench/bench_mkl.cpp` | optional Intel oneMKL 2026.3 `mkl_sparse_d_mv` CPU external baseline |
 | `cuda/bench_gpu.cu` | CUDA kernels: thread-per-row, warp-per-row, sub-warp G=4/8/16 |
 | `cuda/bench_cusparse.cu` | optional NVIDIA cuSPARSE default CSR SpMV external baseline |
 | `bench/stream_cpu.cpp`, `cuda/stream_gpu.cu` | STREAM-like Triad bandwidth roof measurements |
@@ -109,6 +110,18 @@ sudo nvidia-smi -lgc 1590,1590
 # cuSPARSE external baseline (same CSR / x / timing; converts col_idx to int64)
 ./build_gpu/spmv_bench_cusparse data/synthetic/syn_n250000_avg64.csr \
   --out results/example_cusparse.csv --reps 10 --warmup 3
+```
+
+Optional CPU vendor baseline (oneMKL 2026.3 via pip wheels; paths are
+environment-specific):
+
+```bash
+python -m pip install mkl mkl-include mkl-devel
+g++ -O3 -march=native -fopenmp -std=c++17 -I spmv_opt/include -I venv/include \
+  spmv_opt/bench/bench_mkl.cpp build_spmv/libspmv_opt.a \
+  venv/lib/libmkl_rt.so.3 -Wl,-rpath,$PWD/venv/lib -o build_spmv/spmv_bench_mkl
+OMP_NUM_THREADS=40 MKL_NUM_THREADS=40 ./build_spmv/spmv_bench_mkl \
+  data/synthetic/syn_n250000_avg64.csr --out results/example_mkl.csv --reps 10 --warmup 3 --threads 40
 ```
 
 `scripts/run_suite.sh` wraps the complete three-round CPU and GPU suites used for

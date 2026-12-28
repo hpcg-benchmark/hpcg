@@ -53,6 +53,7 @@ endif()
 
 if(SPMV_OPT_ENABLE_CUDA)
   enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
   # T4 is sm_75; override on the command line for another GPU.
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES 75)
@@ -62,4 +63,8 @@ if(SPMV_OPT_ENABLE_CUDA)
   set_target_properties(spmv_bench_gpu PROPERTIES CUDA_STANDARD 17)
   add_executable(spmv_stream_gpu cuda/stream_gpu.cu)
   set_target_properties(spmv_stream_gpu PROPERTIES CUDA_STANDARD 17)
+  # Optional external baseline: NVIDIA cuSPARSE generic CSR SpMV.
+  add_executable(spmv_bench_cusparse cuda/bench_cusparse.cu)
+  target_link_libraries(spmv_bench_cusparse PRIVATE spmv_opt CUDA::cusparse)
+  set_target_properties(spmv_bench_cusparse PROPERTIES CUDA_STANDARD 17)
 endif()

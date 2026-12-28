@@ -14,9 +14,11 @@ Author: Changjun Xie (谢长君), GitHub **[@Drizel-zhui](https://github.com/Dri
 | `include/spmv_opt/spmv.hpp`, `src/spmv.cpp` | Portable CSR type, scalar / OpenMP / AVX-512 / SELL-C kernels |
 | `bench/spmv_bench.cpp` | CPU benchmark, correctness check and CSV writer |
 | `cuda/bench_gpu.cu` | CUDA kernels: thread-per-row, warp-per-row, sub-warp G=4/8/16 |
+| `cuda/bench_cusparse.cu` | optional NVIDIA cuSPARSE default CSR SpMV external baseline |
 | `bench/stream_cpu.cpp`, `cuda/stream_gpu.cu` | STREAM-like Triad bandwidth roof measurements |
 | `tests/test_spmv.cpp` | tiny hand-checked case + 257×193 random matrix check |
 | `scripts/prepare_synthetic.py` | deterministic 250,000-row sparsity sweep |
+| `scripts/prepare_skew.py` | fixed-n / fixed-nnz lognormal row-length skew sweep |
 | `scripts/prepare_real.py` | download/convert the seven SuiteSparse matrices |
 | `scripts/convert_hpcg_dat.py` | convert an HPCG `A.dat` (1-based triplets) to CSR binary |
 | `scripts/run_suite.sh` | recurrence wrapper for the three-round CPU/GPU suite |
@@ -70,6 +72,10 @@ pip install numpy scipy pandas
 python spmv_opt/scripts/prepare_synthetic.py \
   --out-dir data/synthetic --n 250000 --avg 4,8,16,32,64,128 --seed 20261227
 
+# 1b) 4 fixed-n / fixed-nnz lognormal row-length-skew matrices
+python spmv_opt/scripts/prepare_skew.py \
+  --out-dir data/skew --n 250000 --nnz 16000000 --sigmas 0,0.5,1.0,1.5 --seed 20261228
+
 # 2) 7 real matrices from SuiteSparse (CC-BY-4.0)
 python spmv_opt/scripts/prepare_real.py \
   --out-dir data/real --raw-dir data/raw_suitesparse
@@ -99,6 +105,10 @@ GPU (the T4 setup; lock SM clock first for stable comparisons):
 sudo nvidia-smi -lgc 1590,1590
 ./build_gpu/spmv_bench_gpu data/synthetic/syn_n250000_avg64.csr \
   --out results/example_gpu.csv --reps 10 --warmup 3
+
+# cuSPARSE external baseline (same CSR / x / timing; converts col_idx to int64)
+./build_gpu/spmv_bench_cusparse data/synthetic/syn_n250000_avg64.csr \
+  --out results/example_cusparse.csv --reps 10 --warmup 3
 ```
 
 `scripts/run_suite.sh` wraps the complete three-round CPU and GPU suites used for

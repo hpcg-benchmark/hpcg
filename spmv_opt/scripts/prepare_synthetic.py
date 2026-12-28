@@ -57,6 +57,12 @@ def main() -> None:
     outdir = pathlib.Path(args.out_dir)
     outdir.mkdir(parents=True, exist_ok=True)
     manifest = []
+    manifest_path = outdir / "manifest_synthetic.json"
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            manifest = []
     n = args.n
     for k, tok in enumerate(args.avg.split(",")):
         avg = float(tok)
@@ -92,7 +98,7 @@ def main() -> None:
             "generation_seconds": round(gen_s, 3),
             "write_seconds": round(io_s, 3),
         }
-        manifest.append(rec)
+        manifest = [r for r in manifest if r.get("name") != name] + [rec]
         print(f"{name}: n={A.shape[0]} nnz={A.nnz:,} avg={lens.mean():.3f} max={lens.max()} "
               f"gen={gen_s:.1f}s write={io_s:.1f}s", flush=True)
         (outdir / "manifest_synthetic.json").write_text(

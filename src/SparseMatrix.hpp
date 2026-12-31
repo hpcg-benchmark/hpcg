@@ -36,6 +36,18 @@ typedef std::map< global_int_t, local_int_t > GlobalToLocalMap;
 using GlobalToLocalMap = std::unordered_map< global_int_t, local_int_t >;
 #endif
 
+struct SpmvCsr {
+  std::vector<local_int_t> rowOffsets;
+  std::vector<local_int_t> columnIndices;
+  std::vector<double> values;
+
+  void swap(SpmvCsr & other) {
+    rowOffsets.swap(other.rowOffsets);
+    columnIndices.swap(other.columnIndices);
+    values.swap(other.values);
+  }
+};
+
 struct SparseMatrix_STRUCT {
   char  * title; //!< name of the sparse matrix
   Geometry * geom; //!< geometry associated with this matrix
@@ -62,6 +74,7 @@ struct SparseMatrix_STRUCT {
   mutable struct SparseMatrix_STRUCT * Ac; // Coarse grid matrix
   mutable MGData * mgData; // Pointer to the coarse level data for this fine matrix
   void * optimizationData;  // pointer that can be used to store implementation-specific data
+  SpmvCsr spmvCsr; // Packed data for the optimized SpMV entry point
 
 #ifndef HPCG_NO_MPI
   local_int_t numberOfExternalValues; //!< number of entries that are external to this process
@@ -141,6 +154,14 @@ inline void ReplaceMatrixDiagonal(SparseMatrix & A, Vector & diagonal) {
     double * dv = diagonal.values;
     assert(A.localNumberOfRows==diagonal.localLength);
     for (local_int_t i=0; i<A.localNumberOfRows; ++i) *(curDiagA[i]) = dv[i];
+
+    // TestCG updates the diagonal after OptimizeProblem, then restores it.
+    if (!A.spmvCsr.rowOffsets.empty()) {
+      for (local_int_t i=0; i<A.localNumberOfRows; ++i) {
+        const local_int_t inRow = static_cast<local_int_t>(curDiagA[i] - A.matrixValues[i]);
+        A.spmvCsr.values[A.spmvCsr.rowOffsets[i] + inRow] = dv[i];
+      }
+    }
   return;
 }
 /*!
@@ -149,6 +170,8 @@ inline void ReplaceMatrixDiagonal(SparseMatrix & A, Vector & diagonal) {
   @param[in] A the known system matrix
  */
 inline void DeleteMatrix(SparseMatrix & A) {
+  SpmvCsr emptyCsr;
+  A.spmvCsr.swap(emptyCsr);
 
 #ifndef HPCG_CONTIGUOUS_ARRAYS
   for (local_int_t i = 0; i< A.localNumberOfRows; ++i) {

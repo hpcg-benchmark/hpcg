@@ -18,6 +18,7 @@
  HPCG routine
  */
 
+#include <cstddef>
 #include "OptimizeProblem.hpp"
 /*!
   Optimizes the data structures used for CG iteration to increase the
@@ -35,9 +36,6 @@
   @see GenerateProblem
 */
 int OptimizeProblem(SparseMatrix & A, CGData & data, Vector & b, Vector & x, Vector & xexact) {
-
-  // This function can be used to completely transform any part of the data structures.
-  // Right now it does nothing, so compiling with a check for unused variables results in complaints
 
 #if defined(HPCG_USE_MULTICOLORING)
   const local_int_t nrow = A.localNumberOfRows;
@@ -96,12 +94,34 @@ int OptimizeProblem(SparseMatrix & A, CGData & data, Vector & b, Vector & x, Vec
     colors[i] = counters[colors[i]]++;
 #endif
 
+  const local_int_t rows = A.localNumberOfRows;
+  SpmvCsr csr;
+  csr.rowOffsets.resize(static_cast<std::size_t>(rows) + 1);
+  for (local_int_t row = 0; row < rows; ++row) {
+    csr.rowOffsets[row + 1] = csr.rowOffsets[row] + A.nonzerosInRow[row];
+  }
+  assert(csr.rowOffsets.back() == A.localNumberOfNonzeros);
+  csr.columnIndices.resize(csr.rowOffsets.back());
+  csr.values.resize(csr.rowOffsets.back());
+
+#ifndef HPCG_NO_OPENMP
+  #pragma omp parallel for
+#endif
+  for (local_int_t row = 0; row < rows; ++row) {
+    const local_int_t start = csr.rowOffsets[row];
+    const local_int_t count = A.nonzerosInRow[row];
+    for (local_int_t entry = 0; entry < count; ++entry) {
+      csr.columnIndices[start + entry] = A.mtxIndL[row][entry];
+      csr.values[start + entry] = A.matrixValues[row][entry];
+    }
+  }
+  A.spmvCsr.swap(csr);
   return 0;
 }
 
 // Helper function (see OptimizeProblem.hpp for details)
 double OptimizeProblemMemoryUse(const SparseMatrix & A) {
-
-  return 0.0;
-
+  const SpmvCsr & csr = A.spmvCsr;
+  return (csr.rowOffsets.capacity() + csr.columnIndices.capacity()) * sizeof(local_int_t)
+       + csr.values.capacity() * sizeof(double);
 }

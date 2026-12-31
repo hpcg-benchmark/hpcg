@@ -19,6 +19,14 @@
  */
 
 #include "OptimizeProblem.hpp"
+#if defined(HPCG_SPMV_VARIANT) && (HPCG_SPMV_VARIANT >= 1)
+#include "SpMV_CSR.hpp"
+#include <cassert>
+#include <cstdio>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#endif
 /*!
   Optimizes the data structures used for CG iteration to increase the
   performance of the benchmark version of the preconditioned CG algorithm.
@@ -36,6 +44,67 @@
 */
 int OptimizeProblem(SparseMatrix & A, CGData & data, Vector & b, Vector & x, Vector & xexact) {
 
+#if defined(HPCG_SPMV_VARIANT) && (HPCG_SPMV_VARIANT >= 1)
+  (void)data;
+  (void)b;
+  (void)x;
+  (void)xexact;
+
+  if (A.optimizationData != 0) {
+    spmv_csr::destroy_csr(static_cast<spmv_csr::CSRMatrix *>(A.optimizationData));
+    A.optimizationData = 0;
+  }
+
+#if HPCG_SPMV_VARIANT >= 3
+  bool pin_policy_valid = true;
+  const spmv_csr::PinPolicy pin_policy =
+      spmv_csr::parse_pin_policy_env(spmv_csr::PinPolicy::None, &pin_policy_valid);
+  if (!pin_policy_valid) {
+    std::fprintf(stderr,
+        "WARNING: Invalid SPMV_PIN_POLICY value (expected none|pcore_phys|pcore_smt|compact); "
+        "falling back to 'none'.\n");
+  } else if (pin_policy != spmv_csr::PinPolicy::None) {
+    const int pinned = spmv_csr::pin_omp_threads(pin_policy);
+    if (pinned < 0) {
+      std::fprintf(stderr,
+          "WARNING: spmv_csr::pin_omp_threads(%s) failed; continuing with OS default thread affinity.\n",
+          spmv_csr::pin_policy_name(pin_policy));
+    }
+  }
+  const bool parallel_build = true;
+#else
+  const bool parallel_build = false;
+#endif
+
+  spmv_csr::CSRMatrix * csr = spmv_csr::build_csr_from_row_pointers(
+      static_cast<int64_t>(A.localNumberOfRows),
+      static_cast<int64_t>(A.localNumberOfColumns),
+      A.nonzerosInRow,
+      A.mtxIndL,
+      A.matrixValues,
+      A.matrixDiagonal,
+      parallel_build);
+  if (!csr) {
+    return 1;
+  }
+  assert(csr->nnz == static_cast<int64_t>(A.localNumberOfNonzeros));
+
+#if HPCG_SPMV_VARIANT == 4
+#ifdef _OPENMP
+  const int64_t max_threads =
+      (std::max)(static_cast<int64_t>(1), static_cast<int64_t>(omp_get_max_threads()));
+#else
+  const int64_t max_threads = 1;
+#endif
+  if (!spmv_csr::prepare_nnz_splits(csr, max_threads * 8)) {
+    spmv_csr::destroy_csr(csr);
+    return 1;
+  }
+#endif
+
+  A.optimizationData = csr;
+  return 0;
+#else
   // This function can be used to completely transform any part of the data structures.
   // Right now it does nothing, so compiling with a check for unused variables results in complaints
 
@@ -97,11 +166,17 @@ int OptimizeProblem(SparseMatrix & A, CGData & data, Vector & b, Vector & x, Vec
 #endif
 
   return 0;
+#endif // HPCG_SPMV_VARIANT >= 1
 }
 
 // Helper function (see OptimizeProblem.hpp for details)
 double OptimizeProblemMemoryUse(const SparseMatrix & A) {
 
+#if defined(HPCG_SPMV_VARIANT) && (HPCG_SPMV_VARIANT >= 1)
+  return spmv_csr::memory_use_bytes(
+      static_cast<const spmv_csr::CSRMatrix *>(A.optimizationData));
+#else
   return 0.0;
+#endif
 
 }

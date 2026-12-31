@@ -26,6 +26,9 @@
 #include "Geometry.hpp"
 #include "Vector.hpp"
 #include "MGData.hpp"
+#if defined(HPCG_SPMV_VARIANT) && (HPCG_SPMV_VARIANT >= 1)
+#include "SpMV_CSR.hpp"
+#endif
 #if __cplusplus < 201103L
 // for C++03
 #include <map>
@@ -114,6 +117,7 @@ inline void InitializeSparseMatrix(SparseMatrix & A, Geometry * geom) {
 #endif
   A.mgData = 0; // Fine-to-coarse grid transfer initially not defined.
   A.Ac =0;
+  A.optimizationData = 0;
   return;
 }
 
@@ -141,6 +145,14 @@ inline void ReplaceMatrixDiagonal(SparseMatrix & A, Vector & diagonal) {
     double * dv = diagonal.values;
     assert(A.localNumberOfRows==diagonal.localLength);
     for (local_int_t i=0; i<A.localNumberOfRows; ++i) *(curDiagA[i]) = dv[i];
+#if defined(HPCG_SPMV_VARIANT) && (HPCG_SPMV_VARIANT >= 1)
+    if (A.optimizationData != 0) {
+      spmv_csr::sync_diagonal(
+          static_cast<spmv_csr::CSRMatrix *>(A.optimizationData),
+          dv,
+          static_cast<int64_t>(A.localNumberOfRows));
+    }
+#endif
   return;
 }
 /*!
@@ -157,9 +169,11 @@ inline void DeleteMatrix(SparseMatrix & A) {
     delete [] A.mtxIndL[i];
   }
 #else
-  delete [] A.matrixValues[0];
-  delete [] A.mtxIndG[0];
-  delete [] A.mtxIndL[0];
+  if (A.localNumberOfRows > 0) {
+    delete [] A.matrixValues[0];
+    delete [] A.mtxIndG[0];
+    delete [] A.mtxIndL[0];
+  }
 #endif
   if (A.title)                  delete [] A.title;
   if (A.nonzerosInRow)             delete [] A.nonzerosInRow;
@@ -179,6 +193,12 @@ inline void DeleteMatrix(SparseMatrix & A) {
   if (A.geom!=0) { DeleteGeometry(*A.geom); delete A.geom; A.geom = 0;}
   if (A.Ac!=0) { DeleteMatrix(*A.Ac); delete A.Ac; A.Ac = 0;} // Delete coarse matrix
   if (A.mgData!=0) { DeleteMGData(*A.mgData); delete A.mgData; A.mgData = 0;} // Delete MG data
+#if defined(HPCG_SPMV_VARIANT) && (HPCG_SPMV_VARIANT >= 1)
+  if (A.optimizationData != 0) {
+    spmv_csr::destroy_csr(static_cast<spmv_csr::CSRMatrix *>(A.optimizationData));
+    A.optimizationData = 0;
+  }
+#endif
   return;
 }
 

@@ -143,7 +143,10 @@ HPCG_Init(int * argc_p, char ** *argv_p, HPCG_Params & params) {
   params.numThreads = 1;
 #else
   #pragma omp parallel
-  params.numThreads = omp_get_num_threads();
+  {
+    #pragma omp single
+    { params.numThreads = omp_get_num_threads(); }
+  }
 #endif
 //  for (i = 0; i < nparams; ++i) std::cout << "rank = "<< params.comm_rank << " iparam["<<i<<"] = " << iparams[i] << "\n";
 
